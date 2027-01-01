@@ -19,16 +19,17 @@
     in: ['Welcome back', 'Sign in to see your planner on any phone or computer.', 'Sign in'],
     up: ['Make your account', 'Your planner saves to your account, and only you can open it.', 'Create my account'],
     forgot: ['Reset your password', 'We’ll email you a link to choose a new one.', 'Email me a link'],
+    name: ['Pick your username', 'This is how friends add you to plans. You can’t change it later.', 'Use this name'],
     fresh: ['Choose a new password', 'Use at least 8 characters.', 'Save my password']
   };
   const draw = m => {
     mode = m; const t = T[m], pw = m === 'in' || m === 'up' || m === 'fresh';
     el.innerHTML = `<div class="box"><img src="icon-192.png" alt=""><h1>${t[0]}</h1><p class="mut">${t[1]}</p><form id="af" novalidate>
-${m === 'fresh' ? '' : '<label class="f">Email<input id="a-mail" name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false"></label>'}
+${m === 'name' ? '<label class="f">Username<input id="a-user" name="username" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="21"></label><p class="mut">3 to 20 letters, numbers or _</p>' : m === 'fresh' ? '' : '<label class="f">Email<input id="a-mail" name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false"></label>'}
 ${pw ? `<label class="f">Password<input id="a-pass" name="password" type="password" autocomplete="${m === 'in' ? 'current-password' : 'new-password'}"></label>` : ''}
 ${m === 'up' ? '<p class="mut">Use at least 8 characters. Save it in your phone’s passwords so you don’t lose it.</p>' : ''}
 <p class="msg" id="a-msg" role="status"></p><button class="pri" id="a-go">${t[2]}</button></form>
-${m === 'in' ? '<button class="lnk" data-m="up">New here? Make an account</button><br><button class="lnk" data-m="forgot">I forgot my password</button>' : m === 'fresh' ? '' : '<button class="lnk" data-m="in">I already have an account</button>'}</div>`;
+${m === 'in' ? '<button class="lnk" data-m="up">New here? Make an account</button><br><button class="lnk" data-m="forgot">I forgot my password</button>' : m === 'name' ? '<button type="button" class="lnk" data-out="1">Sign out</button>' : m === 'fresh' ? '' : '<button class="lnk" data-m="in">I already have an account</button>'}</div>`;
   };
   const say = t => { const m = el.querySelector('#a-msg'); if (m) m.textContent = t; };
   const nice = e => {
@@ -41,11 +42,32 @@ ${m === 'in' ? '<button class="lnk" data-m="up">New here? Make an account</butto
     if (e.status === 429 || /rate limit/i.test(m)) return 'Too many tries. Wait a few minutes and try again.';
     return 'That didn’t work. Check your internet and try again.';
   };
-  const enter = s => { if (!s || user) return; user = s.user; el.hidden = true; el.innerHTML = ''; letIn(user); };
-  el.addEventListener('click', e => { const b = e.target.closest('[data-m]'); if (b) { const v = el.querySelector('#a-mail')?.value; draw(b.dataset.m); const i = el.querySelector('#a-mail'); if (i && v) i.value = v; } });
+  let uname = '';
+  const open = () => { el.hidden = true; el.innerHTML = ''; letIn(user); };
+  const uk = () => 'planner-user-' + user.id;
+  const enter = async s => {
+    if (!s || user) return; user = s.user;
+    try { uname = localStorage.getItem(uk()) || ''; } catch {}
+    if (uname) return open();
+    for (let n = 0; n < 3; n++) {
+      const r = await sb.from('profiles').select('username').maybeSingle();
+      if (!r.error) { if (r.data) { uname = r.data.username; try { localStorage.setItem(uk(), uname); } catch {} return open(); } el.hidden = false; return draw('name'); }
+      await new Promise(f => setTimeout(f, 1500));
+    }
+    open();
+  };
+  const pickName = async v => {
+    const r = await sb.rpc('set_username', { p_name: v }); if (r.error) throw r.error;
+    if (r.data === 'bad') return say('Use 3 to 20 letters, numbers or _, with no spaces.');
+    if (r.data === 'taken') return say('That one’s taken. Try another.');
+    const g = await sb.from('profiles').select('username').maybeSingle(); if (g.error || !g.data) throw g.error || new Error();
+    uname = g.data.username; try { localStorage.setItem(uk(), uname); } catch {} open();
+  };
+  el.addEventListener('click', e => { if (e.target.closest('[data-out]')) { sb.auth.signOut({ scope: 'local' }).finally(() => location.reload()); return; } const b = e.target.closest('[data-m]'); if (b) { const v = el.querySelector('#a-mail')?.value; draw(b.dataset.m); const i = el.querySelector('#a-mail'); if (i && v) i.value = v; } });
   el.addEventListener('submit', async e => {
     e.preventDefault(); e.stopPropagation();
     const email = (el.querySelector('#a-mail')?.value || '').trim().toLowerCase(), password = el.querySelector('#a-pass')?.value || '', go = el.querySelector('#a-go'), m = mode;
+    if (m === 'name') { go.disabled = true; say('One moment…'); try { await pickName(el.querySelector('#a-user').value); } catch (x) { say(nice(x)); } go.disabled = false; return; }
     if (m !== 'fresh' && !/^\S+@\S+\.\S+$/.test(email)) return say('Type your email.');
     if (m !== 'forgot' && !password) return say('Type your password.');
     if ((m === 'up' || m === 'fresh') && password.length < 8) return say('Use at least 8 characters.');
@@ -82,10 +104,11 @@ ${m === 'in' ? '<button class="lnk" data-m="up">New here? Make an account</butto
   /* things linked people shared live under their own id: s_<owner>_<id>. Budget, savings, packing, section and check-offs stay in my own row. */
   const MINE = ['bud', 'sav', 'pack', 'area', 'done'], isS = id => /^s_[0-9a-f]{32}_/.test(id);
   const own = id => { const h = id.slice(2, 34); return [[h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20)].join('-'), id.slice(35)]; };
-  let links = [], shares = [];
+  let links = [], shares = [], asks = [];
   const loadShared = async all => {
-    const [L, W, G] = await Promise.all([sb.from('links').select('friend,name').order('made'), sb.from('shares').select('id,member'), sb.rpc('shared_with_me')]);
-    if (L.error || W.error || G.error) fail(L.error || W.error || G.error);
+    const [L, W, G, R] = await Promise.all([sb.from('links').select('friend,name').order('made'), sb.from('shares').select('id,member'), sb.rpc('shared_with_me'), sb.rpc('my_requests')]);
+    if (L.error || W.error || G.error || R.error) fail(L.error || W.error || G.error || R.error);
+    asks = R.data || [];
     links = L.data.map(x => ({ id: x.friend, name: x.name })); shares = W.data;
     const got = new Map();
     for (const x of G.data || []) { if (!/^[\w.:-]+$/.test(x.id) || !x.data) continue; const id = 's_' + x.owner.replace(/-/g, '') + '_' + x.id, m = all.get(id) || {}, p = {}; for (const k of MINE) if (k in m) p[k] = m[k]; got.set(id, { t: 'Shared', ...x.data, ...p, by: x.name, people: x.people || [] }); }
@@ -122,6 +145,9 @@ ${m === 'in' ? '<button class="lnk" data-m="up">New here? Make an account</butto
   window.claude = { use: async n => { await ready; try { localStorage.setItem('planner-had', '1'); } catch {} return n === 'db' ? db : n === 'user' ? { id: async () => user.id, can: async () => true } : n === 'assets' ? assets : null; } };
   window.cloud = {
     email: () => user?.email || '',
+    username: () => uname, asks: () => asks,
+    async addFriend(n) { const r = await sb.rpc('add_friend', { p_name: n }); if (r.error) fail(r.error); await load(); return r.data; },
+    async answer(id, yes) { const r = await sb.rpc('answer_friend', { p_from: id, p_yes: yes }); if (r.error) fail(r.error); await load(); return r.data; },
     links: () => links, isShared: isS, with: id => shares.filter(x => x.id === id).map(x => x.member),
     async makeLink(name) { const r = await sb.rpc('make_link', { p_name: name || '' }); if (r.error) fail(r.error); return r.data; },
     async peek(code) { const r = await sb.rpc('peek_link', { p_code: code }); if (r.error) fail(r.error); return r.data; },
